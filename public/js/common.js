@@ -349,7 +349,10 @@
         if (host) host.appendChild(el(`<div class="field-error">${esc(Array.isArray(msgs) ? msgs[0] : msgs)}</div>`));
       }
     }
-    toast((err && err.message) || 'Something went wrong.', 'err');
+    // Without a form to hold field messages, toast the first field message rather
+    // than the generic "The given data was invalid."
+    const fieldMsg = err && err.errors && !form && err.message === 'The given data was invalid.' ? Object.values(err.errors).map((m) => (Array.isArray(m) ? m[0] : m)).find(Boolean) : null;
+    toast(fieldMsg || (err && err.message) || 'Something went wrong.', 'err');
   };
 
   // ---- capability helpers ----------------------------------------------

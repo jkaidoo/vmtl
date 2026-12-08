@@ -80,6 +80,8 @@ module.exports = function register(router) {
     if (!(await has(req, CAP.USERS_MANAGE))) throw forbidden('You may not manage users.');
     const scope = await orgScope.visibleOrgUnitIds(req.session.user);
     const where = ['u.deleted_at IS NULL']; const params = [];
+    // The App Owner (super admin) account is visible only to App Owners themselves.
+    if (!req.session.user.is_super_admin) where.push('u.is_super_admin = 0');
     if (scope !== null) { where.push(`(u.org_unit_id IN (${scope.length ? scope.map(() => '?').join(',') : 'NULL'}) ${req.ouScope ? '' : 'OR u.org_unit_id IS NULL'})`); params.push(...scope); }
     if (req.query.role_id) { where.push('u.role_id = ?'); params.push(Number(req.query.role_id)); }
     if (req.query.department_id) { where.push('u.department_id = ?'); params.push(Number(req.query.department_id)); }
@@ -150,8 +152,26 @@ module.exports = function register(router) {
     const provider = await directoryAuth.activeProvider();
     const base = (data.email && data.email.trim()) ? data.email.trim() : `${String(data.username || data.name).replace(/\s+/g, '.').toLowerCase()}@directory.local`;
     const email = base.toLowerCase();
-    if (await db.get('SELECT id FROM users WHERE lower(email) = ?', [email])) throw badRequest('The given data was invalid.', { email: ['A user with that email already exists.'] });
     await guardAssignment(req, data);
+    // The person may already have an account: directory sign-in auto-creates a
+    // role-less Client (not listed on Users), and a removed account keeps its
+    // email. Give that account the chosen role/unit instead of failing.
+    const existing = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
+    if (existing) {
+      if (existing.is_super_admin) throw badRequest('That directory account belongs to the App Owner.', { email: ['That directory account belongs to the App Owner.'] });
+      if (existing.role_id && !existing.deleted_at) {
+        const role = await db.get('SELECT name FROM roles WHERE id = ?', [existing.role_id]);
+        throw badRequest(`${existing.name} already has an account${role ? ` (${role.name})` : ''}. Edit them on Users instead.`, { email: ['A user with that email already exists.'] });
+      }
+      if (!(await inUserScope(req.session.user, existing.org_unit_id))) throw forbidden('That person is outside your scope.');
+      const restored = !!existing.deleted_at;
+      await db.run(`UPDATE users SET role_id = ?, department_id = ?, org_unit_id = ?, active = 1, deleted_at = NULL, directory_provider = COALESCE(directory_provider, ?), pending_org_unit_id = NULL, pending_org_since = NULL, updated_at = ${db.now()} WHERE id = ?`,
+        [data.role_id, data.department_id || existing.department_id || null, data.org_unit_id || existing.org_unit_id || null, provider, existing.id]);
+      await syncDriverLink(existing.id);
+      await audit.from(req, { action: restored ? 'user.restored' : 'user.promoted', description: `${existing.name} (${email}) was ${restored ? 'restored' : 'given a role'} from the ${provider.toUpperCase()} directory`, entityType: 'user', entityId: existing.id });
+      await checkAdminChange(req, existing.deleted_at ? null : existing, existing.id);
+      return res.status(201).json({ data: await userDto(existing.id) });
+    }
     const r = await db.run(`INSERT INTO users (name, email, password_hash, role_id, department_id, org_unit_id, active, is_super_admin, directory_provider, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, 1, 0, ?, ${db.now()}, ${db.now()})`,
       [data.name, email, data.role_id, data.department_id || null, data.org_unit_id || null, provider]);
     await syncDriverLink(r.lastInsertRowid);

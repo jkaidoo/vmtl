@@ -26,9 +26,11 @@ async function prepare(req) {
   if (/^\/(me|logout|meta|notifications|push)(\/|$)/.test(path)) return;
   if (!req.ouScope.length) throw forbidden('Assign an organisational unit to this IT Admin before managing records.');
   if (!/^\/(dashboard|users|vehicles|drivers|vehicle-requests|trips|schedule|tracking|availability|maintenance-records|fuel-logs|analytics|reports|audit-logs|org-units|fleet-files)(\/|$)/.test(path)) throw forbidden('IT Admin access is limited to records in the assigned OU. Application-wide settings require the App Owner.');
-  if (/^\/users\/(directory|[^/]+\/resync)/.test(path)) throw forbidden('Directory administration requires the App Owner.');
+  // IT Admins may search the directory and add people into their own OU (the
+  // role and unit checks below still apply); per-user re-sync stays App Owner.
+  if (/^\/users\/[^/]+\/resync/.test(path)) throw forbidden('Directory administration requires the App Owner.');
   if (path === '/tracking/config' && req.method !== 'GET') throw forbidden('Map configuration applies to the whole application.');
-  if (path === '/users' && req.method === 'POST' && !req.body?.org_unit_id) req.body.org_unit_id = admin.org_unit_id;
+  if ((path === '/users' || path === '/users/directory/import') && req.method === 'POST' && !req.body?.org_unit_id) req.body.org_unit_id = admin.org_unit_id;
   const inScope = id => id != null && req.ouScope.includes(Number(id));
   const requireOU = id => { if (!inScope(id)) throw forbidden('This record is outside your assigned OU.'); };
   async function record(table, id) {
@@ -51,7 +53,7 @@ async function prepare(req) {
   }
   const tables = { users: 'users', vehicles: 'vehicles', drivers: 'drivers', 'vehicle-requests': 'vehicle_requests', trips: 'trips', 'org-units': 'org_units', 'fuel-logs': 'fuel_logs', 'maintenance-records': 'maintenance_records' };
   const match = path.match(/^\/([^/]+)\/([^/]+)(?:\/|$)/);
-  const collections = { users: ['ou-changes'], trips: ['in-progress'], 'org-units': ['tree'], 'vehicle-requests': ['goodwill', 'external'] };
+  const collections = { users: ['ou-changes', 'directory'], trips: ['in-progress'], 'org-units': ['tree'], 'vehicle-requests': ['goodwill', 'external'] };
   if (match && tables[match[1]] && !(collections[match[1]] || []).includes(match[2])) {
     if (!/^\d+$/.test(match[2])) throw notFound('Record not found.');
     await record(tables[match[1]], match[2]);
