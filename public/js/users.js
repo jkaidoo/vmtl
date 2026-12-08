@@ -57,13 +57,14 @@ window.VMTL_PAGE = async function () {
       <td data-label="Placement">${u.org_unit ? esc(u.org_unit.name) : '—'}</td>
       <td data-label="Status">${u.active ? VMTL.badge('Active', 'green') : VMTL.badge('Inactive', 'grey')}</td>
       <td data-label="Last sign-in"><span class="dim">${esc(relTime(u.last_login_at))}</span></td>
-      <td data-label=""><div class="btn-row"><button class="btn btn-sm" data-edit='${encodeURIComponent(JSON.stringify(u))}' title="Edit" aria-label="Edit"><span class="btn-ic" style="color:var(--info)">${VMTL.icon('edit')}</span></button><button class="btn btn-sm" data-del="${u.id}" title="Remove" aria-label="Remove"><span class="btn-ic" style="color:var(--danger)">${VMTL.icon('trash')}</span></button></div></td></tr>`).join('');
+      <td data-label=""><div class="btn-row">${VMTL.isSuper() && !u.is_super_admin && u.active && !(VMTL.user && VMTL.user.impersonation) ? `<button class="btn btn-sm" data-as="${u.id}" title="Sign in as this user" aria-label="Sign in as ${esc(u.name)}">Sign in as</button>` : ''}<button class="btn btn-sm" data-edit='${encodeURIComponent(JSON.stringify(u))}' title="Edit" aria-label="Edit"><span class="btn-ic" style="color:var(--info)">${VMTL.icon('edit')}</span></button><button class="btn btn-sm" data-del="${u.id}" title="Remove" aria-label="Remove"><span class="btn-ic" style="color:var(--danger)">${VMTL.icon('trash')}</span></button></div></td></tr>`).join('');
     list.innerHTML = `<table class="data accounts"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`;
     list.querySelectorAll('th[data-k]').forEach((th) => th.onclick = () => {
       const k = th.dataset.k;
       if (sort.key === k) sort.dir = sort.dir === 'asc' ? 'desc' : 'asc'; else { sort.key = k; sort.dir = k === 'last' || k === 'status' ? 'desc' : 'asc'; }
       renderTable();
     });
+    list.querySelectorAll('[data-as]').forEach((b) => b.onclick = () => VMTL.signInAs(users.find((x) => String(x.id) === b.dataset.as)));
     list.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => userModal(JSON.parse(decodeURIComponent(b.dataset.edit)), load));
     list.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (await VMTL.confirm('Remove this account?', { danger: true, confirmLabel: 'Remove' })) { try { await VMTL.api(`/users/${b.dataset.del}`, { method: 'DELETE' }); VMTL.toast('Removed.', 'success'); load(); } catch (e) { VMTL.showErrors(e); } } });
   };
@@ -106,7 +107,7 @@ function directoryModal(done) {
         <div class="assign hidden" style="margin-top:12px">
           <div class="form-grid">
             <div class="field"><label>Role</label><select class="aRole">${roleOptions(p.suggested_role)}</select></div>
-            <div class="field"><label>Org unit</label><select class="aOrg"><option value="">—</option>${VMTL.orgUnitOptions(p.suggested_org_unit_id)}</select></div>
+            <div class="field"><label>Org unit</label><select class="aOrg"><option value="">Fill from Unified API</option>${VMTL.orgUnitOptions(p.suggested_org_unit_id)}</select></div>
           </div>
           <div class="btn-row"><button class="btn btn-primary aGo">Add staff</button></div>
         </div></div>`).join('');
@@ -134,17 +135,19 @@ function userModal(u, done) {
   const m = VMTL.openModal(`<div class="modal-head"><h3>${u ? 'Edit user' : 'Add user'}</h3><button class="icon-btn" data-close>✕</button></div><div class="modal-body"><form id="uf"><div class="form-grid">
     <div class="field"><label>Name</label><input name="name" value="${VMTL.esc(e.name || '')}" required></div>
     <div class="field"><label>Email</label><input name="email" type="email" value="${VMTL.esc(e.email || '')}" required></div>
-    <div class="field"><label>Password ${u ? '(blank = keep)' : ''}</label><input name="password" type="password" ${u ? '' : 'required'}></div>
+    ${e.directory_provider
+      ? `<div class="field"><label>Password</label><div class="dim" style="font-size:13px;padding-top:8px">Signs in through the ${VMTL.esc(String(e.directory_provider).toUpperCase())} directory — the password is managed there.</div></div>`
+      : `<div class="field"><label>Password ${u ? '(blank = keep)' : ''}</label><input name="password" type="password" ${u ? '' : 'required'}></div>`}
     <div class="field"><label>Phone</label><input name="phone" value="${VMTL.esc(e.phone || '')}"></div>
     <div class="field"><label>Role</label><select name="role_id" required>${roles}</select></div>
     <div class="field"><label>Department</label><select name="department_id"><option value="">—</option>${depts}</select></div>
-    <div class="field"><label>Org unit</label><select name="org_unit_id"><option value="">—</option>${VMTL.orgUnitOptions(e.org_unit_id)}</select><div class="dim" style="font-size:12px">IT Admin requires an OU and manages only that unit and its descendants.</div></div>
+    <div class="field"><label>Org unit</label><select name="org_unit_id"><option value="">${u ? '—' : 'Fill from Unified API'}</option>${VMTL.orgUnitOptions(e.org_unit_id)}</select><div class="dim" style="font-size:12px">IT Admin requires an OU and manages only that unit and its descendants.</div></div>
     <div class="field" style="display:flex;align-items:flex-end"><label class="checkbox"><input type="checkbox" name="active" ${e.active === false ? '' : 'checked'}> Active</label></div>
     <div class="field" style="display:flex;align-items:flex-end"><label class="checkbox"><input type="checkbox" name="can_drive" ${e.can_drive ? 'checked' : ''}> Can also drive (add to the driver pool)</label></div>
   </div></form></div><div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="save">Save</button></div>`, { large: true });
   m.el.querySelector('#save').onclick = async () => {
     const form = m.el.querySelector('#uf'); const body = { name: form.name.value, email: form.email.value, role_id: Number(form.role_id.value), active: form.active.checked, can_drive: form.can_drive.checked };
-    if (form.password.value) body.password = form.password.value;
+    if (form.password && form.password.value) body.password = form.password.value;
     if (form.phone.value) body.phone = form.phone.value;
     if (form.department_id.value) body.department_id = Number(form.department_id.value);
     if (form.org_unit_id.value) body.org_unit_id = Number(form.org_unit_id.value);

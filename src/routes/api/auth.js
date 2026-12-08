@@ -20,6 +20,52 @@ function sessionModeFor(deviceName) {
 }
 
 module.exports = function register(router) {
+  // ---- Sign in as (App Owner only) -----------------------------------------
+  // The App Owner opens another account's view inside their own session to see
+  // what that person sees. The owner's identity is kept on the session and put
+  // back on "Return to my account". Start and stop are recorded in the audit log.
+  const IMPERSONATION_BLOCKED = [
+    [/^\/me\/password$/, 'Password changes'],
+    [/^\/me\/avatar$/, 'Profile photo changes'],
+    [/^\/me\/sessions\//, 'Device sign-outs'],
+    [/^\/push\//, 'Device notification settings'],
+    [/^\/impersonation\/start$/, 'Signing in as someone else'],
+  ];
+  const impersonationInfo = (session) => {
+    const imp = session && session.impersonator;
+    return imp ? { by_id: imp.id, by_name: imp.name, started_at: new Date(imp.startedAt).toISOString() } : null;
+  };
+  router.use((req, res, next) => {
+    if (!req.session || !req.session.impersonator || !req.session.user) return next();
+    if (req.method === 'GET' || req.method === 'HEAD') return next();
+    const blocked = IMPERSONATION_BLOCKED.find(([pattern]) => pattern.test(req.path));
+    if (blocked) return res.status(403).json({ error: `${blocked[1]} are turned off while you are signed in as ${req.session.user.name}.` });
+    return next();
+  });
+
+  router.post('/impersonation/start', requireAuth, async (req, res) => {
+    if (!req.session.user.is_super_admin) return res.status(403).json({ error: 'Only the App Owner can sign in as another account.' });
+    const target = await db.get('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL AND active = 1', [Number((req.body || {}).user_id)]);
+    if (!target) return res.status(404).json({ error: 'That account was not found or is inactive.' });
+    if (target.id === req.session.user.id || target.is_super_admin) return res.status(400).json({ error: 'You cannot sign in as an App Owner account.' });
+    const owner = req.session.user;
+    await audit.record({ userId: owner.id, actorName: owner.name, action: 'auth.impersonation_started', description: `${owner.name} signed in as ${target.name}`, entityType: 'user', entityId: target.id, ip: req.ip, userAgent: req.headers['user-agent'] });
+    req.session.impersonator = { id: owner.id, name: owner.name, startedAt: Date.now() };
+    req.session.user = sessionSnapshot(target);
+    res.json({ user: { ...(await userForClient(target.id)), impersonation: impersonationInfo(req.session) } });
+  });
+
+  router.post('/impersonation/stop', requireAuth, async (req, res) => {
+    const imp = req.session.impersonator;
+    if (!imp) return res.status(400).json({ error: 'You are not signed in as another account.' });
+    const as = req.session.user;
+    delete req.session.impersonator;
+    const owner = await db.get('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL AND active = 1 AND is_super_admin = 1', [imp.id]);
+    if (!owner) return req.session.destroy(() => res.status(401).json({ error: 'Sign in again.' }));
+    req.session.user = sessionSnapshot(owner);
+    await audit.record({ userId: owner.id, actorName: owner.name, action: 'auth.impersonation_ended', description: `${owner.name} returned from ${as.name}'s account`, entityType: 'user', entityId: as.id, ip: req.ip, userAgent: req.headers['user-agent'] });
+    res.json({ user: await userForClient(owner.id) });
+  });
   router.post('/login', async (req, res) => {
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
@@ -80,7 +126,8 @@ module.exports = function register(router) {
   });
 
   router.post('/logout', requireAuth, async (req, res) => {
-    const user = req.session.user;
+    const imp = req.session.impersonator;
+    const user = imp ? { id: imp.id, name: imp.name } : req.session.user;
     await audit.record({ userId: user.id, actorName: user.name, action: 'auth.logout', description: `${user.name} signed out`, ip: req.ip, userAgent: req.headers['user-agent'] });
     req.session.destroy(() => res.json({ ok: true }));
   });
@@ -88,7 +135,8 @@ module.exports = function register(router) {
   router.get('/me', requireAuth, async (req, res) => {
     const dto = await userForClient(req.session.user.id);
     if (!dto) { return req.session.destroy(() => res.status(401).json({ error: 'Not authenticated' })); }
-    res.json({ user: dto });
+    const impersonation = impersonationInfo(req.session);
+    res.json({ user: impersonation ? { ...dto, impersonation } : dto });
   });
 
   // Self-service password change. Requires the current password, an active local
@@ -99,7 +147,7 @@ module.exports = function register(router) {
     const next = String(req.body.new_password || '');
     const user = await db.get('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL', [req.session.user.id]);
     if (!user || !user.active) return req.session.destroy(() => res.status(401).json({ error: 'Not authenticated' }));
-    if (!user.password_hash) throw badRequest('Your password is managed by your directory sign-in. Change it there.');
+    if (!user.password_hash || user.directory_provider) throw badRequest('Your password is managed by your directory sign-in. Change it there.');
     if (!verifyPassword(current, user.password_hash)) throw badRequest('The given data was invalid.', { current_password: ['That does not match your current password.'] });
     const problems = passwordProblems(next);
     if (problems.length) throw badRequest('The given data was invalid.', { new_password: problems });

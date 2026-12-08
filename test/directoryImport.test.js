@@ -72,6 +72,17 @@ test('roles that manage users can search the directory and add staff from it', a
   // The App Owner account is never taken over.
   r = await call('/users/directory/import', 2, 'POST', { name: 'Owner', email: 'u1@test', role_id: roleIds.staff });
   assert.equal(r.status, 422);
+
+  // Directory accounts never get a password set or changed here.
+  const dirUser = await db.get("SELECT * FROM users WHERE email='p2@ldap.test'");
+  r = await call(`/users/${dirUser.id}`, 2, 'PUT', { name: dirUser.name, email: dirUser.email, role_id: dirUser.role_id, password: 'Str0ng#Passw0rd!' });
+  assert.equal(r.status, 422, await r.clone().text());
+  assert.equal((await db.get('SELECT password_hash FROM users WHERE id=?', [dirUser.id])).password_hash, null);
+  r = await call(`/users/${dirUser.id}`, 2, 'PUT', { name: 'Renamed', email: dirUser.email, role_id: dirUser.role_id });
+  assert.equal(r.status, 200, await r.clone().text());
+  await db.run("UPDATE users SET password_hash='x' WHERE id=?", [dirUser.id]); // e.g. a legacy hash
+  r = await call('/me/password', dirUser.id, 'POST', { current_password: 'x', new_password: 'Str0ng#Passw0rd!' });
+  assert.equal(r.status, 422, await r.clone().text());
   // A role without users.manage stays blocked.
   assert.equal((await call('/users/directory/search?q=ein', 4)).status, 403);
   assert.equal((await call('/users/directory/import', 4, 'POST', { name: 'X', role_id: roleIds.staff })).status, 403);

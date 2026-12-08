@@ -815,12 +815,35 @@
     } catch (e) { location.href = '/login.html'; throw e; }
     try { const meta = await api('/meta'); VMTL.meta = meta; } catch (_) { VMTL.meta = { enums: {}, org_units: [], roles: [], departments: [] }; }
     buildShell(activeKey);
+    showImpersonationBanner();
     registerSW();
     startDriverBeacon();
     return VMTL;
   };
 
   function registerSW() { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); }
+
+  // ---- Sign in as (App Owner) --------------------------------------------
+  // While the App Owner is signed in as someone else, every page carries a
+  // banner that cannot be dismissed, with the way back.
+  VMTL.signInAs = async (user) => {
+    if (!await VMTL.confirm(`Sign in as ${user.name}? You will see the app exactly as they do, and anything you save is saved as them.`, { confirmLabel: 'Sign in as' })) return;
+    try { await api('/impersonation/start', { method: 'POST', body: { user_id: user.id } }); location.href = '/'; }
+    catch (e) { VMTL.showErrors(e); }
+  };
+  async function stopImpersonation() {
+    try { await api('/impersonation/stop', { method: 'POST' }); location.href = '/users.html'; }
+    catch (e) { toast(e.message || 'Could not return to your account.', 'err'); }
+  }
+  function showImpersonationBanner() {
+    const imp = VMTL.user && VMTL.user.impersonation;
+    if (!imp || document.querySelector('.impersonation-banner')) return;
+    const bar = el(`<div class="impersonation-banner" role="alert" style="position:sticky;top:0;z-index:1000;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:var(--info-tint);color:var(--text, inherit);border-bottom:2px solid var(--info)">
+      <strong>Signed in as ${esc(VMTL.user.name)}</strong><span>You are seeing the app as this person sees it. Anything you save is saved as them.</span>
+      <button type="button" class="btn btn-sm btn-primary" style="margin-left:auto">Return to my account</button></div>`);
+    bar.querySelector('button').onclick = stopImpersonation;
+    document.body.insertBefore(bar, document.body.firstChild);
+  }
 
   // ---- In-place page navigation (SPA-style, mirrors walkin) --------------
   // Clicking an internal link swaps only the main content and runs that page's

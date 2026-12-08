@@ -42,7 +42,7 @@ function driver(d) {
     licence_number: d.licence_number, licence_expiry: dateOnly(d.licence_expiry),
     status: d.status, status_label: dropdowns.label('driver_status',d.status,label(enums.driverStatus.labels, d.status)), status_color: enums.driverStatus.colors[d.status] || 'grey',
     notes: d.notes, active: bool(d.active), org_unit_id: d.org_unit_id, org_unit: orgUnitMini(d),
-    has_account: d.user_id != null, account_email: d.account_email, created_at: d.created_at,
+    has_account: d.user_id != null, account_email: d.account_email, account_directory: d.account_directory || null, created_at: d.created_at,
   };
 }
 

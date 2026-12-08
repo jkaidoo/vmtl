@@ -35,8 +35,11 @@ async function visibleOrgUnitIds(user) {
   if (scoped) return scoped.org_unit_id ? subtreeIds(scoped.org_unit_id) : [];
   if ((await require('./roleRepository').capsForUser(user.id)).includes('fleet.global')) return null;
   if (user.is_super_admin) return null;
-  if (!user.org_unit_id) return [];
-  return subtreeIds(user.org_unit_id);
+  // Read the unit fresh: the session snapshot predates any later move.
+  const row = await db.get('SELECT org_unit_id FROM users WHERE id = ?', [user.id]);
+  const unitId = row ? row.org_unit_id : user.org_unit_id;
+  if (!unitId) return [];
+  return subtreeIds(unitId);
 }
 
 // Which pools may serve a user's requests. null = unrestricted (super admin, or

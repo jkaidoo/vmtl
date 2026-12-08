@@ -30,7 +30,7 @@ function driverModal(d, done) {
     <div class="field"><label>Org unit</label><select name="org_unit_id"><option value="">— default —</option>${VMTL.orgUnitOptions(e.org_unit_id)}</select></div>
   </div><div class="field"><label>Notes</label><textarea name="notes">${VMTL.esc(e.notes || '')}</textarea></div>
   <hr><label class="checkbox"><input type="checkbox" id="cl"> Provision / update a self-service login account</label>
-  <div id="loginFields" class="hidden mt"><div class="form-grid"><div class="field"><label>Login email</label><input name="login_email" value="${VMTL.esc(e.account_email || '')}"></div><div class="field"><label>Password ${d && e.has_account ? '(blank = keep)' : ''}</label><input name="login_password" type="password"></div></div></div>
+  <div id="loginFields" class="hidden mt"><div class="form-grid"><div class="field"><label>Login email</label><input name="login_email" value="${VMTL.esc(e.account_email || '')}"></div>${e.account_directory ? `<div class="field"><label>Password</label><div class="dim" style="font-size:13px;padding-top:8px">Signs in through the ${VMTL.esc(String(e.account_directory).toUpperCase())} directory — the password is managed there.</div></div>` : `<div class="field"><label>Password ${d && e.has_account ? '(blank = keep)' : ''}</label><input name="login_password" type="password"></div>`}</div></div>
   </form></div><div class="modal-foot"><button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="save">Save</button></div>`, { large: true });
   const cl = m.el.querySelector('#cl');
   if(!VMTL.can('users.manage')){cl.closest('label').hidden=true;}

@@ -21,6 +21,13 @@ const USER_SELECT = `SELECT u.*, r.slug AS role_slug, r.name AS role_name, o.nam
 
 async function seesAll(req) { return req.session.user.is_super_admin || (await has(req, CAP.USERS_MANAGE) && (await require('../../services/roleRepository').roleSlugForUser(req.session.user.id)) === 'administrator'); }
 async function userDto(id) { return present.user(await db.get(`${USER_SELECT} WHERE u.id = ?`, [id])); }
+// New accounts: pull the person's staff record (college/department -> org unit,
+// rank, designation) from the Unified API. Best-effort; never blocks the save.
+// An org unit chosen by the administrator is kept; a different API unit is
+// recorded as a pending change for review.
+async function syncFromUnified(id, identity) {
+  try { await require('../../services/staffSync').syncUser(id, identity, { force: true }); } catch (_) { /* Unified API optional */ }
+}
 async function checkAdminChange(req, before, id) {
   const after = await db.get('SELECT id, role_id, active, is_super_admin FROM users WHERE id=?', [id]);
   const caps = require('../../services/roleRepository');
@@ -128,6 +135,7 @@ module.exports = function register(router) {
     const r = await db.run(`INSERT INTO users (name, email, password_hash, role_id, department_id, org_unit_id, phone, active, is_super_admin, avatar, can_drive, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ${db.now()}, ${db.now()})`,
       [data.name, email, hashPassword(data.password), data.role_id, data.department_id || null, data.org_unit_id || null, data.phone || null, data.active ? 1 : 0, avatar, data.can_drive ? 1 : 0]);
     await syncDriverLink(r.lastInsertRowid);
+    await syncFromUnified(r.lastInsertRowid, email);
     await audit.from(req, { action: 'user.created', description: `User ${data.name} (${email}) was created`, entityType: 'user', entityId: r.lastInsertRowid });
     await checkAdminChange(req, null, r.lastInsertRowid);
     res.status(201).json({ data: await userDto(r.lastInsertRowid) });
@@ -168,6 +176,7 @@ module.exports = function register(router) {
       await db.run(`UPDATE users SET role_id = ?, department_id = ?, org_unit_id = ?, active = 1, deleted_at = NULL, directory_provider = COALESCE(directory_provider, ?), pending_org_unit_id = NULL, pending_org_since = NULL, updated_at = ${db.now()} WHERE id = ?`,
         [data.role_id, data.department_id || existing.department_id || null, data.org_unit_id || existing.org_unit_id || null, provider, existing.id]);
       await syncDriverLink(existing.id);
+      await syncFromUnified(existing.id, data.username || email);
       await audit.from(req, { action: restored ? 'user.restored' : 'user.promoted', description: `${existing.name} (${email}) was ${restored ? 'restored' : 'given a role'} from the ${provider.toUpperCase()} directory`, entityType: 'user', entityId: existing.id });
       await checkAdminChange(req, existing.deleted_at ? null : existing, existing.id);
       return res.status(201).json({ data: await userDto(existing.id) });
@@ -175,6 +184,7 @@ module.exports = function register(router) {
     const r = await db.run(`INSERT INTO users (name, email, password_hash, role_id, department_id, org_unit_id, active, is_super_admin, directory_provider, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, 1, 0, ?, ${db.now()}, ${db.now()})`,
       [data.name, email, data.role_id, data.department_id || null, data.org_unit_id || null, provider]);
     await syncDriverLink(r.lastInsertRowid);
+    await syncFromUnified(r.lastInsertRowid, data.username || email);
     await audit.from(req, { action: 'user.imported', description: `${data.name} (${email}) was added from the ${provider.toUpperCase()} directory`, entityType: 'user', entityId: r.lastInsertRowid });
     await checkAdminChange(req, null, r.lastInsertRowid);
     res.status(201).json({ data: await userDto(r.lastInsertRowid) });
@@ -208,7 +218,10 @@ module.exports = function register(router) {
     if (req.body.active !== undefined) { sets.push('active = ?'); params.push(data.active ? 1 : 0); }
     if (req.body.avatar !== undefined) { sets.push('avatar = ?'); params.push(validateAvatar(req.body.avatar, avatarLimits.admin)); }
     if (req.body.can_drive !== undefined) { sets.push('can_drive = ?'); params.push(data.can_drive ? 1 : 0); }
-    if (data.password) { assertPasswordStrength(data.password); sets.push('password_hash = ?'); params.push(hashPassword(data.password)); }
+    if (data.password) {
+      if (target.directory_provider) throw badRequest('This account signs in through the directory. Its password is managed there and cannot be changed here.', { password: ['Directory accounts have no password here.'] });
+      assertPasswordStrength(data.password); sets.push('password_hash = ?'); params.push(hashPassword(data.password));
+    }
     await db.run(`UPDATE users SET ${sets.join(', ')}, updated_at = ${db.now()} WHERE id = ?`, [...params, target.id]);
     await syncDriverLink(target.id);
     await audit.from(req, { action: 'user.updated', description: `User ${data.name} was updated`, entityType: 'user', entityId: target.id });

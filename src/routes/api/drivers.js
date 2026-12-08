@@ -42,7 +42,11 @@ async function syncLogin(driver, body, conn=db) {
   const roleId = (await conn.get("SELECT id FROM roles WHERE slug = 'driver'")).id;
   if (driver.user_id) {
     const sets = ['name = ?', 'email = ?', 'phone = ?']; const params = [driver.name, email, driver.phone];
-    if (password) { sets.push('password_hash = ?'); params.push(hashPassword(password)); }
+    if (password) {
+      const linked = await conn.get('SELECT directory_provider FROM users WHERE id = ?', [driver.user_id]);
+      if (linked?.directory_provider) throw badRequest('This login signs in through the directory. Its password is managed there and cannot be changed here.', { login_password: ['Directory accounts have no password here.'] });
+      sets.push('password_hash = ?'); params.push(hashPassword(password));
+    }
     await conn.run(`UPDATE users SET ${sets.join(', ')}, updated_at = ${db.now()} WHERE id = ?`, [...params, driver.user_id]);
     return;
   }
